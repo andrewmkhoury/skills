@@ -20,7 +20,7 @@
 // a login wall, a soft 404 by heading or by the origin's not-found fingerprint (never a bot wall), the 5xx retry, the
 // queue rule for a redirect target, and a redirect source an earlier run recorded counts as captured. Run: node <this file>.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -898,7 +898,7 @@ check('landing: a page → null; an HTTP, meta or script redirect → a redirect
   const gone = crawl.landing({ url: `${O}/old`, finalUrl: `${O}/missing`, chain: [{ url: `${O}/old`, status: 301 }, { url: `${O}/missing`, status: 200 }], notFoundHeading: '404' });
   assert.deepEqual([gone.errorClass, gone.finalUrl, gone.chain.length], ['RedirectBroken', `${O}/missing`, 2]);
 });
-check('queueRedirectTarget: a new same-origin target is queued (tracking and fragment dropped) under a slug no page holds; a target already queued (query order, www., trailing slash, a server query) or captured, and an external row, queue nothing', () => {
+check('queueRedirectTarget: a new same-origin target is queued (tracking and fragment dropped) under a slug no page holds; a target already queued (query order, www., trailing slash, a server query) or captured, an external row, and an exact list, queue nothing', () => {
   const urls = [`${O}/`, `${O}/old-about`, `${O}/p?a=1&b=2`, `${O}/docs/`];
   const row = (target, extra = {}) => ({ url: `${O}/x`, kind: 'http', status: 301, chain: [], target, ...extra });
   assert.equal(crawl.queueRedirectTarget(row(`${O}/about?utm_source=x#team`), urls), `${O}/about`);
@@ -906,6 +906,7 @@ check('queueRedirectTarget: a new same-origin target is queued (tracking and fra
   const captured = { keys: new Set([crawl.captureKey(`${O}/about`)]), slugs: new Set(['about']) };
   assert.equal(crawl.queueRedirectTarget(row('https://example.com/about/'), urls, captured), null, 'captured by an earlier pass');
   assert.equal(crawl.queueRedirectTarget(row('https://shop.example.org/', { external: true }), urls), null, 'an external row');
+  assert.equal(crawl.queueRedirectTarget(row(`${O}/about`), urls, null, { exact: true }), null, 'an exact list (--pages under --skip-captured)');
   const next = crawl.queueRedirectTarget(row(`${O}/about-us`), [...urls, `${O}/about/us`]);
   const slugs = crawl.assignSlugs([...urls, `${O}/about/us`, next], new Set(['about']));
   assert.equal(new Set(slugs).size, slugs.length, `no slug collides: ${slugs}`);
@@ -1528,6 +1529,29 @@ if (playwrightHere) {
       for (const path of ['/spa-login', '/members']) await assert.rejects(capturePage(context, `${base}${path}`, path.slice(1), argsFor(out)), { errorClass: 'AuthWall' }, path);
       for (const path of ['/gone', '/aria', '/fade', '/bare', '/decor']) await assert.rejects(capturePage(context, `${base}${path}`, path.slice(1), argsFor(out)), { errorClass: 'SoftNotFound' }, path);
     } finally { await browser.close(); server.close(); rmSync(out, { recursive: true, force: true }); }
+  });
+  await checkAsync('main on a real site: an exact --pages list under --skip-captured records a redirect and captures no target outside it, so a later pass can name the target; a first --pages run still captures it', async () => {
+    const { createServer } = await import('node:http');
+    const server = createServer((q, r) => {
+      if (q.url === '/old') { r.writeHead(301, { location: '/new' }); r.end(); return; }
+      const body = { '/': 'Home', '/new': 'New' }[q.url];
+      r.writeHead(body ? 200 : 404, { 'content-type': 'text/html' }); r.end(body ? `<!doctype html><title>${body}</title><h1>${body}</h1><p>${'Our products. '.repeat(40)}</p>` : 'no');
+    });
+    await new Promise((ok) => { server.listen(0, '127.0.0.1', ok); });
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const root = mkdtempSync(join(tmpdir(), 'crawl-exact-'));
+    const crawlOf = async (extra) => {
+      const out = join(root, `out${extra.length}`);
+      const run = spawn(process.execPath, [SCRIPT, '--url', `${origin}/`, '--pages', '/old', ...extra, '--out', out, '--no-consent-dismiss', '--wait', 'fast'], { stdio: 'ignore' });
+      assert.equal(await new Promise((ok) => { run.on('exit', ok); }), 0);
+      const log = JSON.parse(readFileSync(join(out, '_crawl-log.json'), 'utf8'));
+      return [log.crawl.redirects.map((r) => [new URL(r.url).pathname, new URL(r.target).pathname]), readdirSync(join(out, 'pages')).filter((f) => f.endsWith('.json')).sort()];
+    };
+    try {
+      writeFileSync(join(root, 'state.json'), JSON.stringify({ site: { originUrl: origin }, pages: [{ slug: 'index', url: `${origin}/` }] }));
+      assert.deepEqual(await crawlOf(['--skip-captured', join(root, 'state.json')]), [[['/old', '/new']], []]);
+      assert.deepEqual(await crawlOf([]), [[['/old', '/new']], ['index.json', 'new.json']]);
+    } finally { server.close(); rmSync(root, { recursive: true, force: true }); }
   });
 }
 

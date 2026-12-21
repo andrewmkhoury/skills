@@ -1353,6 +1353,36 @@ export async function checkLanding(page, url, expectUrl, resp, { early = false, 
  *     the caller checks again after its wait). Without it nothing is compared.
  * Returns the response.
  */
+function sameSiteHost(a, b) {
+  const ha = String(a || '').toLowerCase().replace(/^www\./, '');
+  const hb = String(b || '').toLowerCase().replace(/^www\./, '');
+  return Boolean(ha && hb && (ha === hb || ha.endsWith(`.${hb}`) || hb.endsWith(`.${ha}`)));
+}
+
+/**
+ * Classify same-site CSS/JS subresource 401/403/429 responses as an origin denial.
+ * A capture with its stylesheet 403'd (or ≥2 same-site scripts 403'd) is a WAF throttle,
+ * not page instability; third-party analytics/ad 403s are ignored.
+ */
+export function subresourceDenialMarker(denials, pageUrl) {
+  if (!Array.isArray(denials) || denials.length === 0) return null;
+  let pageHost = '';
+  try { pageHost = new URL(pageUrl).hostname; } catch { return null; }
+  const firstParty = denials.filter((d) => {
+    if (![401, 403, 429].includes(d?.status)) return false;
+    try { return sameSiteHost(new URL(d.url).hostname, pageHost); } catch { return false; }
+  });
+  const styles = firstParty.filter((d) => d.resourceType === 'stylesheet');
+  const scripts = firstParty.filter((d) => d.resourceType === 'script');
+  if (styles.length >= 1) {
+    return `subresource denial: ${styles.length} stylesheet(s) returned HTTP ${styles[0].status}`;
+  }
+  if (scripts.length >= 2) {
+    return `subresource denial: ${scripts.length} script(s) returned HTTP ${scripts[0].status}`;
+  }
+  return null;
+}
+
 async function gotoLiveNavigation(page, url, {
   waitUntil = 'domcontentloaded', timeoutMs = 60000, settleMs = 1200, httpError = 'throw', solveWindow = false,
   throttle = {}, expectUrl = null,
@@ -1362,8 +1392,25 @@ async function gotoLiveNavigation(page, url, {
     if (!throttle || typeof throttle !== 'object') throw new TypeError('invalid shared throttle options');
     throttleOptions = { ...throttle, leaseMs: throttle.leaseMs ?? timeoutMs + settleMs + 30000 };
   } catch (error) { warnSharedThrottle(liveHost(url), error); }
-  let resp = await runLiveNavigation(page, url, () => page.goto(url, { waitUntil, timeout: timeoutMs }), throttleOptions);
+  const subDenials = [];
+  const onSubResponse = (r) => {
+    try {
+      const st = r.status();
+      if (st !== 401 && st !== 403 && st !== 429) return;
+      const rt = r.request?.().resourceType?.();
+      if (rt === 'stylesheet' || rt === 'script') subDenials.push({ url: r.url(), resourceType: rt, status: st });
+    } catch { /* ignore */ }
+  };
+  if (typeof page?.on === 'function') page.on('response', onSubResponse);
+  let resp;
+  try {
+    resp = await runLiveNavigation(page, url, () => page.goto(url, { waitUntil, timeout: timeoutMs }), throttleOptions);
+  } catch (e) {
+    if (typeof page?.off === 'function') page.off('response', onSubResponse);
+    throw e;
+  }
   if (!resp) {
+    if (typeof page?.off === 'function') page.off('response', onSubResponse);
     const err = new Error(`no response navigating to ${url} — network-level failure or non-HTTP navigation`);
     err.name = 'LiveNavigationError';
     throw err;
@@ -1412,6 +1459,17 @@ async function gotoLiveNavigation(page, url, {
     }
   }
   if (settleMs > 0) await page.waitForTimeout(settleMs);
+  if (typeof page?.off === 'function') page.off('response', onSubResponse);
+  // a 2xx document whose same-site CSS/JS subresources were 401/403/429'd is a WAF throttle, not a valid capture.
+  if (status < 400 && isLiveHttpUrl(url)) {
+    const subMarker = subresourceDenialMarker(subDenials, url);
+    if (subMarker) {
+      await recordSignal(`HTTP ${status} ${subMarker}`, { denial: true });
+      const error = botChallengeError(url, `HTTP ${status} ${subMarker}`, { denial: true });
+      error.liveSignalRecorded = signalRecorded;
+      throw error;
+    }
+  }
   // a 2xx denial page (vendor wall): read after the settle; the same solve window as the header path. Live URLs
   // only — localhost and loopback serve no vendor wall, and a tiny build page under an error heading is the page.
   if (status < 400 && isLiveHttpUrl(url)) {

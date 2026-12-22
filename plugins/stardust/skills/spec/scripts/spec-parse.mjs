@@ -91,6 +91,22 @@ export function topLevel(main, R, isBody = false) {
 /* ------------------------------------------------------------ signals ---- */
 const host = (u) => { try { return new URL(u).hostname; } catch { return null; } };
 const CONSENT_DEFAULT = /['"]consent['"]\s*,\s*['"]default['"]/;
+export function extractJsonLdTypes(html) {
+  const types = [];
+  const collect = (node) => {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) { node.forEach(collect); return; }
+    if (typeof node['@type'] === 'string') types.push(node['@type']);
+    else if (Array.isArray(node['@type'])) node['@type'].filter((t) => typeof t === 'string').forEach((t) => types.push(t));
+    if (Array.isArray(node['@graph'])) collect(node['@graph']);
+  };
+  for (const m of html.matchAll(/<script[^>]+application\/ld\+json[^>]*>([\s\S]*?)<\/script>/gi)) {
+    try { collect(JSON.parse(m[1])); } catch {
+      for (const tm of m[1].matchAll(/"@type"\s*:\s*"([^"]+)"/g)) types.push(tm[1]);
+    }
+  }
+  return [...new Set(types)];
+}
 export function pageSignals(doc, html, origin) {
   const body = query(doc, 'body') || doc;
   const meta = {};
@@ -100,7 +116,7 @@ export function pageSignals(doc, html, origin) {
   const iframes = queryAll(doc, 'iframe').map((f) => f.attrs.src || f.attrs['data-src']).filter(Boolean);
   const forms = queryAll(doc, 'form').map((f) => (f.attrs.action || '').replace(/\?.*$/, ''));
   const hreflang = queryAll(doc, 'link').filter((l) => l.attrs.rel === 'alternate' && l.attrs.hreflang && l.attrs.hreflang !== 'x-default').map((l) => l.attrs.hreflang);
-  const jsonld = [...html.matchAll(/<script[^>]+application\/ld\+json[^>]*>([\s\S]*?)<\/script>/gi)].map((m) => (m[1].match(/"@type"\s*:\s*"([^"]+)"/) || [])[1]).filter(Boolean);
+  const jsonld = extractJsonLdTypes(html);
   const inline = ['adobeDataLayer', 'digitalData', 'dataLayer', '_satellite', 'OneTrust', 'Munchkin', 'mktoForm', 'gtag(', 'fbq('].filter((k) => html.includes(k));
   const tagIds = [...new Set([...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)].flatMap((m) => m[1].match(/\b(?:GTM-[A-Z0-9]{4,10}|G-[A-Z0-9]{4,12})\b/g) || []))];
   // Google Consent Mode default set inline: gtag('consent', 'default', …) or dataLayer.push(['consent', 'default', …])

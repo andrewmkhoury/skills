@@ -1482,12 +1482,17 @@ function capture() {
   }).filter(Boolean).slice(0, 40);
   const mediaIds = [...document.querySelectorAll('video-js, [data-video-id], [data-videoid], iframe[src*="player" i]')].map((el) => el.getAttribute('data-video-id') || el.getAttribute('data-videoid') || el.getAttribute('src')).filter(Boolean).slice(0, 20);
 
+  const jsonLd = [...document.querySelectorAll('script[type="application/ld+json"]')].map((s) => {
+    try { return JSON.parse(s.textContent || ''); } catch { return null; }
+  }).filter(Boolean);
+
   return {
     dynamicDom: { inlineData, globalState, frameworkHints, forms, ariaLiveRegions, triggers, mediaIds },
     finalUrl: location.href,
     title: document.title || null,
     description: meta('description'),
     og: { title: meta('og:title'), description: meta('og:description'), image: meta('og:image'), type: meta('og:type') },
+    ...(jsonLd.length > 0 ? { jsonLd } : {}),
     headings,
     body,
     codeBlocks,

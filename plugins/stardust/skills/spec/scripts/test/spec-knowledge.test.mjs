@@ -16,7 +16,7 @@ const helpCheck = (script) => check(`${script} --help prints usage and writes no
   assert.equal(r.status, 0); assert.ok(r.stdout.includes(script), "usage names the script");
   assert.deepEqual(readdirSync(cwd), []); rmSync(cwd, { recursive: true });
 });
-import { archetypes, band, indexYaml, latestAnswers, needsEntry, offVocabulary, outcome, reachRule, servedUrls } from "../spec-knowledge.mjs";
+import { archetypes, band, detectCatalogBoundaries, indexYaml, latestAnswers, needsEntry, offVocabulary, outcome, reachRule, servedUrls } from "../spec-knowledge.mjs";
 import { deliveredUrl } from "../../../deploy/scripts/eds-path.mjs";
 
 check("needsEntry: dropping .html, an index name or a trailing slash is the rule; case, characters and moves need an entry", () => {
@@ -136,6 +136,15 @@ check("a default_option outside the options, or a chapter outside the story, sto
 check("a rule that cannot be computed stops the stage and names it", () => {
   put(D("judgement", "findings.json"), [{ title: "x", text: "{{blocks[absent].url_count}}" }]);
   const r = run(); assert.equal(r.status, 1); assert.match(r.stderr, /blocks\[absent\]\.url_count/);
+});
+check("detectCatalogBoundaries requires both confirmed commerce platform AND >= minCount URLs", () => {
+  const urls30 = Array.from({ length: 30 }, (_, i) => ({ outcome: "page", path: `/products/item-${i}` }));
+  assert.deepEqual(detectCatalogBoundaries(urls30, [{ platforms: [] }]), []);
+  assert.deepEqual(detectCatalogBoundaries(urls30.slice(0, 5), [{ platforms: ["shopify"] }]), []);
+  const hit = detectCatalogBoundaries(urls30, [{ platforms: ["shopify"] }]);
+  assert.equal(hit.length, 1);
+  assert.equal(hit[0].prefix, "/products/");
+  assert.equal(hit[0].count, 30);
 });
 rmSync(root, { recursive: true });
 helpCheck("spec-knowledge.mjs");

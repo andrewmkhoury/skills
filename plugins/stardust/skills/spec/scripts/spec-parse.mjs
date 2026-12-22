@@ -91,6 +91,15 @@ export function topLevel(main, R, isBody = false) {
 /* ------------------------------------------------------------ signals ---- */
 const host = (u) => { try { return new URL(u).hostname; } catch { return null; } };
 const CONSENT_DEFAULT = /['"]consent['"]\s*,\s*['"]default['"]/;
+export function detectPlatforms(scripts, html) {
+  const out = [];
+  if (scripts.some((s) => /cdn\.shopify\.com/i.test(s)) || /\bShopify\.(theme|shop|cdnHost)\b/.test(html)) out.push('shopify');
+  if (scripts.some((s) => /woocommerce|wc-add-to-cart/i.test(s)) || /class="[^"]*\bwoocommerce\b/.test(html)) out.push('woocommerce');
+  if (scripts.some((s) => /cdn\d*\.bigcommerce\.com/i.test(s)) || /\bBCData\b/.test(html)) out.push('bigcommerce');
+  if (scripts.some((s) => /\/mage\/|Magento_/i.test(s)) || /text\/x-magento-init/.test(html)) out.push('magento');
+  if (scripts.some((s) => /\/wp-(content|includes)\//i.test(s))) out.push('wordpress');
+  return out;
+}
 export function extractJsonLdTypes(html) {
   const types = [];
   const collect = (node) => {
@@ -117,6 +126,7 @@ export function pageSignals(doc, html, origin) {
   const forms = queryAll(doc, 'form').map((f) => (f.attrs.action || '').replace(/\?.*$/, ''));
   const hreflang = queryAll(doc, 'link').filter((l) => l.attrs.rel === 'alternate' && l.attrs.hreflang && l.attrs.hreflang !== 'x-default').map((l) => l.attrs.hreflang);
   const jsonld = extractJsonLdTypes(html);
+  const platforms = detectPlatforms(scripts, html);
   const inline = ['adobeDataLayer', 'digitalData', 'dataLayer', '_satellite', 'OneTrust', 'Munchkin', 'mktoForm', 'gtag(', 'fbq('].filter((k) => html.includes(k));
   const tagIds = [...new Set([...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)].flatMap((m) => m[1].match(/\b(?:GTM-[A-Z0-9]{4,10}|G-[A-Z0-9]{4,12})\b/g) || []))];
   // Google Consent Mode default set inline: gtag('consent', 'default', …) or dataLayer.push(['consent', 'default', …])
@@ -126,7 +136,7 @@ export function pageSignals(doc, html, origin) {
   return {
     lang: html5?.attrs.lang || null, canonical: queryAll(doc, 'link').find((l) => l.attrs.rel === 'canonical')?.attrs.href || null,
     meta, bodyData, scripts: [...new Set(scripts)], scriptHosts: [...new Set(scripts.map((s) => host(new URL(s, origin).href)).filter(Boolean))],
-    iframeHosts: [...new Set(iframes.map((s) => host(new URL(s, origin).href)).filter(Boolean))], forms: [...new Set(forms)], hreflang, jsonld, inline, otDomainScripts, tagIds, consentMode,
+    iframeHosts: [...new Set(iframes.map((s) => host(new URL(s, origin).href)).filter(Boolean))], forms: [...new Set(forms)], hreflang, jsonld, platforms, inline, otDomainScripts, tagIds, consentMode,
   };
 }
 

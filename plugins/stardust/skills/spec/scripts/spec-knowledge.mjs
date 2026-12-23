@@ -33,6 +33,36 @@ const writeJSONL = (file, rows) => writeText(file, rows.map((r) => JSON.stringif
  * og title and image (as a path), the description meta, lastModified from the header, robots, `text` from main,
  * any other property from its own meta name. The target is scoped to the scope path unless the index names one. Pure.
  */
+const COMMERCE_PLATFORMS = new Set(['shopify', 'woocommerce', 'bigcommerce', 'magento']);
+const CATALOG_PREFIX_RE = /^\/(products|collections|product|shop)(\/|$)/;
+
+/**
+ * Two-part commerce catalog boundary detector:
+ * Only flags /products/, /collections/, /product/, /shop/ as a commerce integration boundary
+ * when BOTH (1) a commerce platform signature is confirmed in parsed page signals AND
+ * (2) the catalog prefix has >= minCount (default 25) URLs in inventory.
+ */
+export function detectCatalogBoundaries(urls, sigRows, { minCount = 25 } = {}) {
+  const confirmedPlatforms = [...new Set(
+    (sigRows || []).flatMap((s) => (Array.isArray(s.platforms) ? s.platforms : [])).filter((p) => COMMERCE_PLATFORMS.has(p)),
+  )];
+  if (confirmedPlatforms.length === 0) return [];
+  const counts = {};
+  for (const u of urls || []) {
+    if (u.outcome && u.outcome !== 'page') continue;
+    const p = u.path || (() => { try { return new URL(u.url).pathname; } catch { return ''; } })();
+    const m = p.match(CATALOG_PREFIX_RE);
+    if (m) {
+      const prefix = `/${m[1]}/`;
+      counts[prefix] = (counts[prefix] || 0) + 1;
+    }
+  }
+  return Object.entries(counts)
+    .filter(([, count]) => count >= minCount)
+    .sort((a, b) => b[1] - a[1])
+    .map(([prefix, count]) => ({ platforms: confirmedPlatforms, prefix, count, minCount, recommendation: 'commerce-integration-boundary' }));
+}
+
 export function indexYaml(ix, scopePath) {
   const prop = (p) => {
     const q = (sel, val) => `      ${p}:\n        select: ${sel}\n        value: ${val}`;
@@ -263,6 +293,7 @@ async function main() {
     if (s.hreflang.length) list.push('hreflang');
     s.scriptHosts.forEach((h) => list.push(`script:${h}`)); s.iframeHosts.forEach((h) => list.push(`iframe:${h}`));
     s.jsonld.forEach((t) => list.push(`jsonld:${t}`));
+    (s.platforms || []).forEach((p) => list.push(`platform:${p}`));
     if (custom.length) {
       const r = fetchByUrl.get(s.url);
       if (r?.html_key) { const html = gunzipSync(readFileSync(join(W('fetch', 'html'), `${r.html_key}.html.gz`))).toString('utf8'); custom.forEach(([k, re]) => { if (re.test(html)) list.push(k); }); }
@@ -328,7 +359,8 @@ async function main() {
   const locales = Object.entries(trees).map(([t, v]) => ({ tree: t, country: t.split('/')[0], language: t.split('/')[1] || null, urls: v.urls, shared_with_scope: null, shared_pct: null, rum_views_90d: Math.round(rumTrees[t] || 0), deep_sampled: 0, live_pages: null, templates: null, blocks: null, unmapped: null, sitemap: v.file }));
   const siteConfig = (impl.site_config || []).map((s) => ({ key: s.key, now: s.now, eds: s.eds, decision: s.decision ?? null }));
   const searchProbes = readJSON(J('search-probes.json'), []).map((p) => ({ term: p.term, expect_count: p.expectCount, expect_titles: p.expectTitles || [], expect_includes: p.expectIncludes ?? null, feature: p.feature ?? null, path: p.path ?? null, param: p.param ?? null }));
-  Object.assign(K, { vendors, launchRules, datalayer, metadata, queryIndexes, locales, siteConfig, searchProbes, sourceComponents });
+  const catalogBoundaries = detectCatalogBoundaries(urls, sigRows);
+  Object.assign(K, { vendors, launchRules, datalayer, metadata, queryIndexes, locales, siteConfig, searchProbes, sourceComponents, catalogBoundaries });
 
   // ---- open questions: impact in the rule format, recorded answers applied
   const answers = latestAnswers(readJSON(J('answers.json'), []));

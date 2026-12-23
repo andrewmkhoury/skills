@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { fixWidgetMounts, foldPath, tagSections, widgetHref, widgetsIn } from '../migrate.mjs';
+import { composeHead, fixWidgetMounts, foldPath, tagSections, widgetHref, widgetsIn } from '../migrate.mjs';
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', 'migrate.mjs');
 const tmp = mkdtempSync(join(tmpdir(), 'migrate-test-'));
@@ -338,6 +338,18 @@ check('default JSON-LD: WebPage for home, Article for an article page, an existi
   const p = ld(read(`${OUT}/news/post/index.html`)); assert.equal(p.length, 1); assert.equal(p[0]['@type'], 'Article'); assert.equal(p[0].headline, 'A post'); assert.equal(p[0].mainEntityOfPage, 'https://www.example-live.test/news/post/');
   const t = ld(read(`${OUT}/tours/index.html`)); assert.equal(t.length, 1); assert.equal(t[0]['@type'], 'CollectionPage');
   assert.equal(json(`${OUT}/_meta.json`).jsonLd?.['@type'], 'WebPage');
+});
+check('captured JSON-LD: composeHead preserves source capture.jsonLd when prototype has no ld+json', () => {
+  const sampleLd = [{ '@context': 'https://schema.org', '@type': 'JobPosting', title: 'Nurse' }];
+  const out = composeHead('<html><head><title>Jobs</title></head><body><main><h1>Jobs</h1></main></body></html>', {
+    prov: '<!-- prov -->',
+    rootBlock: ':root{}',
+    type: 'page',
+    pageUrl: 'https://example.com/jobs',
+    capture: { title: 'Jobs', jsonLd: sampleLd },
+  });
+  assert.deepEqual(out.jsonLd, sampleLd[0]);
+  assert.match(out.html, /"@type":"JobPosting"/);
 });
 check('missing asset: reference left as is, warned, recorded in the sidecar and in state.json.migrate', () => {
   assert.match(r5.out, /^missing assets: 1 reference\(s\)/m);

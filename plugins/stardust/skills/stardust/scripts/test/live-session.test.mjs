@@ -2134,6 +2134,54 @@ await checkAsync('installFastClose: a browser that survives SIGTERM falls back t
   } finally { child.kill('SIGKILL'); }
 });
 
+await checkAsync('subresourceDenialMarker + gotoLive: catches same-origin CSS/JS 403s while ignoring 3P 403s', async () => {
+  assert.equal(typeof session.subresourceDenialMarker, 'function');
+  assert.equal(
+    session.subresourceDenialMarker([
+      { url: 'https://cdn.thirdparty.test/pixel.js', resourceType: 'script', status: 403 },
+      { url: 'https://site.test/wp-content/themes/a/app.js', resourceType: 'script', status: 403 },
+    ], 'https://site.test/'),
+    null,
+  );
+  assert.match(
+    session.subresourceDenialMarker([
+      { url: 'https://site.test/wp-content/themes/a/style.css', resourceType: 'stylesheet', status: 403 },
+    ], 'https://site.test/'),
+    /subresource denial: 1 stylesheet\(s\)/,
+  );
+  assert.match(
+    session.subresourceDenialMarker([
+      { url: 'https://site.test/wp-content/themes/a/theme.min.js', resourceType: 'script', status: 403 },
+      { url: 'https://site.test/wp-includes/js/jquery/jquery-migrate.min.js', resourceType: 'script', status: 403 },
+    ], 'https://site.test/'),
+    /subresource denial: 2 script\(s\)/,
+  );
+
+  // Stub page emitting 200 document + 403 same-origin stylesheet
+  const listeners = new Map();
+  const page = {
+    on: (ev, fn) => { if (!listeners.has(ev)) listeners.set(ev, []); listeners.get(ev).push(fn); },
+    off: (ev, fn) => { listeners.set(ev, (listeners.get(ev) || []).filter((f) => f !== fn)); },
+    goto: async (u) => {
+      for (const fn of listeners.get('response') || []) {
+        fn({
+          url: () => 'https://example.com/wp-content/themes/a/style.css',
+          status: () => 403,
+          request: () => ({ resourceType: () => 'stylesheet' }),
+        });
+      }
+      return { url: () => u, status: () => 200, headers: () => ({}), text: async () => '<html><body><main>ok</main></body></html>' };
+    },
+    waitForTimeout: async () => {},
+    evaluate: async () => ({ skipped: false, marker: null }),
+    url: () => 'https://example.com/',
+  };
+  await assert.rejects(
+    () => session.gotoLive(page, 'https://example.com/', { settleMs: 0, throttle: { stateRoot: GOTO_STATE_ROOT } }),
+    /subresource denial: 1 stylesheet\(s\)/,
+  );
+});
+
 rmSync(GOTO_STATE_ROOT, { recursive: true, force: true });
 console.log(failed ? `\n${failed} of ${checks} checks failing` : `\nlive-session: all ${checks} checks passed`);
 process.exit(failed ? 1 : 0);

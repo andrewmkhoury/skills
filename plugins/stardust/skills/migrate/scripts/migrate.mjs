@@ -377,16 +377,21 @@ export function composeHead(html, h) {
   }
   const lang = (html.match(/<html\b[^>]*?(?<![\w-])lang\s*=\s*["']([^"']*)/i) || [])[1] || h.capture?.language || null;
   const existingLd = html.match(/<script\b[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/i);
-  let jsonLd = null; let insertedLd = null;
-  if (existingLd) { try { jsonLd = JSON.parse(existingLd[1]); } catch { jsonLd = existingLd[1].trim(); } } else {
+  let jsonLd = null; let insertedLdBlocks = [];
+  if (existingLd) { try { jsonLd = JSON.parse(existingLd[1]); } catch { jsonLd = existingLd[1].trim(); } } else if (Array.isArray(h.capture?.jsonLd) ? h.capture.jsonLd.length > 0 : Boolean(h.capture?.jsonLd && typeof h.capture.jsonLd === 'object')) {
+    const capLd = h.capture.jsonLd;
+    insertedLdBlocks = Array.isArray(capLd) ? capLd : [capLd];
+    jsonLd = JSON.parse(JSON.stringify(insertedLdBlocks.length === 1 ? insertedLdBlocks[0] : insertedLdBlocks));
+  } else {
     const url = canonical || h.pageUrl;
-    insertedLd = h.type === 'article' ? { '@context': 'https://schema.org', '@type': 'Article', headline: title, description: description ?? undefined, mainEntityOfPage: url }
+    const stub = h.type === 'article' ? { '@context': 'https://schema.org', '@type': 'Article', headline: title, description: description ?? undefined, mainEntityOfPage: url }
       : { '@context': 'https://schema.org', '@type': 'WebPage', name: title, description: description ?? undefined, url };
-    jsonLd = JSON.parse(JSON.stringify(insertedLd));
+    insertedLdBlocks = [stub];
+    jsonLd = JSON.parse(JSON.stringify(stub));
   }
   const parts = [h.prov, `<style>\n${h.rootBlock}${h.inlineCss ? `\n${h.inlineCss}` : ''}\n</style>`];
   if (h.canonLink) parts.push(`<link rel="stylesheet" href="${h.canonLink}">`);
-  if (insertedLd) parts.push(`<script type="application/ld+json"${h.reskin ? ' data-migrate-default' : ''}>${JSON.stringify(insertedLd)}</script>`);
+  for (const block of insertedLdBlocks) parts.push(`<script type="application/ld+json"${h.reskin ? ' data-migrate-default' : ''}>${JSON.stringify(block)}</script>`);
   const at = headOpen.index + headOpen[0].length;
   return { html: `${html.slice(0, at)}\n${[...parts, ...inserts].join('\n')}${html.slice(at)}`, metadata: { title, description: description ?? null, canonical: canonical ?? null, lang }, jsonLd };
 }
